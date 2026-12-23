@@ -404,6 +404,7 @@ import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge";
 import {
   fileChipClipboardPath,
   fileChipMenu,
+  projectRelativePathForCopy,
   resolveFileChipTarget,
   type FileChipTarget,
 } from "./fileChipMenu";
@@ -499,6 +500,8 @@ export interface ThreadFeedProps {
   readonly detailRef: ScopedThreadRef | null;
   readonly threadTitle: string;
   readonly workspaceRoot?: string | null;
+  /** The project's own folder, which a worktree thread does not run in. */
+  readonly projectRoot?: string | null;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingHandoff?: HandoffEndpoints | null;
   /** Thread states that close the feed: background work, then snooze or settle. */
@@ -3893,6 +3896,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
   const readHomeDirectory = () =>
     appAtomRegistry.get(serverEnvironment.configValueAtom(props.environmentId))?.homeDirectory;
+  const readFileChipTarget = (href: string) =>
+    resolveFileChipTarget(href, props.workspaceRoot, readHomeDirectory(), props.projectRoot);
   // A message's diff is its own thread's: inherited history (a side chat's parent) has its source.
   const ownerThreadRef = (detailRef: ScopedThreadRef, reply: MarkdownLinkReply | undefined) =>
     reply ? scopeThreadRef(props.environmentId, reply.sourceThreadId) : detailRef;
@@ -4253,7 +4258,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ],
         };
       }
-      const target = resolveFileChipTarget(href, props.workspaceRoot, readHomeDirectory());
+      const target = readFileChipTarget(href);
       return target
         ? fileChipMenu(
             target,
@@ -4297,7 +4302,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         }
         return;
       }
-      const target = resolveFileChipTarget(href, props.workspaceRoot, readHomeDirectory());
+      const target = readFileChipTarget(href);
       if (!target) return;
       switch (actionId) {
         case "copy-full-path":
@@ -4326,6 +4331,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                   ? {
                       relativePath:
                         resolveWorkspaceRelativeFilePath(props.workspaceRoot, fullPath) ??
+                        projectRelativePathForCopy(
+                          fullPath,
+                          props.workspaceRoot,
+                          props.projectRoot,
+                        ) ??
                         target.relativePath,
                     }
                   : {}),
