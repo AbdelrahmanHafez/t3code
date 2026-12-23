@@ -1,8 +1,6 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
 import { useFileMetadata } from "../../hooks/useFileMetadata";
 import { useAssetUrlState } from "../../assets/assetUrls";
-import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -14,6 +12,7 @@ import { useGT, useMessages } from "gt-react";
 import { FolderIcon } from "lucide-react";
 
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
+import { copyFilePath, filePathCopyMenuItems } from "../../fileContextMenu";
 import { readLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { shouldOpenMarkdownFileLinkInEditor } from "../../markdown-links";
@@ -26,13 +25,10 @@ import { MarkdownLinkContext } from "./ChatMarkdownMedia";
 import { FileTagChipContent } from "./FileTagChip";
 import {
   hasMarkdownFilePrimaryAction,
-  markdownFileCopyMenuItems,
   shouldUseMarkdownFileBrowserPrimaryAction,
 } from "./MarkdownFileLink.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
-import { focusedClipboard } from "../../threadPopoutStore";
-import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 
 interface MarkdownFileLinkProps {
   environmentId: EnvironmentId | null;
@@ -40,7 +36,6 @@ interface MarkdownFileLinkProps {
   targetPath: string;
   iconPath: string;
   isAppBundle?: boolean;
-  workspaceRelativePath: string | null;
   panelPath: string | null;
   label: string;
   /** Whether read aloud says this chip's file, rather than passing over it. */
@@ -53,6 +48,7 @@ interface MarkdownFileLinkProps {
   /** Opens the file in the thread's diff, or null when no turn changed it. */
   resolveOpenInDiff?: (() => (() => void) | null) | undefined;
   resolveDragPath: () => Promise<string>;
+  hasRelativeCopyPath: () => boolean;
   resolveCopyPaths: () => Promise<ReturnType<typeof markdownFileCopyPaths>>;
   openInEditorMenuLabel: string;
   onOpenInBrowser?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
@@ -72,7 +68,6 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   targetPath,
   iconPath,
   isAppBundle = false,
-  workspaceRelativePath,
   panelPath,
   label,
   spoken,
@@ -88,6 +83,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   onReveal,
   revealLabel,
   onDownload,
+  hasRelativeCopyPath,
   resolveCopyPaths,
   resolveDragPath,
   children,
@@ -222,39 +218,6 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     })();
   };
 
-  const handleCopy = (resolveValue: () => Promise<string>, title: string) => {
-    const failureTitle =
-      title === "Relative path" ? gt`Failed to copy relative path` : gt`Failed to copy full path`;
-    const value = resolveValue().then((text) => formatFilePathForClipboard(text, targetPath));
-    // Start the write before workspace lookup finishes so Safari retains the user gesture.
-    const write = !focusedClipboard()?.writeText
-      ? // Plain http has no async clipboard; the helper falls back to a copy command.
-        value.then((text) => writeTextToClipboard(text))
-      : typeof focusedClipboard().write === "function" && typeof ClipboardItem !== "undefined"
-        ? focusedClipboard().write([
-            new ClipboardItem({
-              "text/plain": value.then((text) => new Blob([text], { type: "text/plain" })),
-            }),
-          ])
-        : value.then((text) => focusedClipboard().writeText(text));
-    void Promise.all([write, value]).catch((error) => {
-      reportMarkdownActionFailure(
-        { operation: "copy-file-path", target: targetPath, copyTarget: title },
-        error,
-      );
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: failureTitle,
-          description:
-            error instanceof Error
-              ? (thrownErrorMessage(error, m) ?? error.message)
-              : gt`An error occurred.`,
-        }),
-      );
-    });
-  };
-
   const showFileContextMenu = async (
     position: { x: number; y: number },
     source: ContextMenuSource,
@@ -263,7 +226,6 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     if (!api) return;
 
     try {
-      const copyItems = markdownFileCopyMenuItems({ targetPath, workspaceRelativePath }, m);
       const openInDiff = resolveOpenInDiff?.() ?? null;
       const clicked = await api.contextMenu.show(
         [
@@ -279,7 +241,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
                 { id: "download", label: gt({ context: "verb, saves a file" })`Download` },
               ] as const)
             : []),
-          ...copyItems.map(({ id, label }) => ({ id, label })),
+          ...filePathCopyMenuItems(hasRelativeCopyPath(), m),
         ] as const,
         position,
         source,
@@ -310,13 +272,19 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         return;
       }
       if (clicked === "copy-relative" || clicked === "copy-full") {
-        handleCopy(
-          () =>
-            resolveCopyPaths().then((paths) =>
-              clicked === "copy-relative" ? paths.relativePath : paths.fullPath,
+        copyFilePath({
+          action: clicked,
+          path: resolveCopyPaths().then((paths) =>
+            clicked === "copy-relative" ? paths.relativePath : paths.fullPath,
+          ),
+          hostPath: targetPath,
+          m,
+          onError: (error) =>
+            reportMarkdownActionFailure(
+              { operation: "copy-file-path", target: targetPath, copyTarget: clicked },
+              error,
             ),
-          clicked === "copy-relative" ? "Relative path" : "Full path",
-        );
+        });
       }
     } catch (cause) {
       reportMarkdownActionFailure(
@@ -469,7 +437,6 @@ function areMarkdownFileLinkPropsEqual(
     previous.targetPath === next.targetPath &&
     previous.iconPath === next.iconPath &&
     previous.environmentId === next.environmentId &&
-    previous.workspaceRelativePath === next.workspaceRelativePath &&
     previous.panelPath === next.panelPath &&
     previous.label === next.label &&
     previous.spoken === next.spoken &&
@@ -484,6 +451,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.onOpenInBrowser === next.onOpenInBrowser &&
     previous.onOpenMedia === next.onOpenMedia &&
     previous.onReveal === next.onReveal &&
+    previous.hasRelativeCopyPath === next.hasRelativeCopyPath &&
     previous.resolveCopyPaths === next.resolveCopyPaths &&
     previous.resolveDragPath === next.resolveDragPath &&
     previous.revealLabel === next.revealLabel &&
